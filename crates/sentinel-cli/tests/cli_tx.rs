@@ -196,3 +196,46 @@ async fn submits_exact_signed_bytes_and_polls_by_hash_until_success() {
         json!({"tx_hash":report["tx_hash"],"ledger":12345,"result_code":"SUCCESS"})
     );
 }
+
+#[tokio::test]
+async fn rejection_reports_the_hash_without_polling_or_resending() {
+    let server = MockServer::start().await;
+    let report = signed_json(
+        &encoded(TransactionEnvelope::Tx(transaction())),
+        &server.uri(),
+    );
+    Mock::given(method("POST"))
+        .respond_with(|req: &Request| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body["method"], "sendTransaction");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc":"2.0", "id":body["id"], "result":{"status":"ERROR"}
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let output = command("submit", report["signed_xdr"].as_str().unwrap())
+        .args(["--rpc-url", &server.uri(), "--format", "json"])
+        .assert()
+        .code(11);
+    let result: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(
+        result,
+        json!({"tx_hash":report["tx_hash"],"ledger":null,"result_code":"REJECTED"})
+    );
+}
+
+#[test]
+fn invalid_seed_does_not_leak_into_diagnostics() {
+    let unsigned = encoded(TransactionEnvelope::Tx(transaction()));
+    let secret = "invalid-seed-that-must-stay-private";
+    let output = command("sign", &unsigned)
+        .env("SENTINEL_SECRET_KEY", secret)
+        .assert()
+        .code(10);
+    assert!(output.get_output().stdout.is_empty());
+    let message = String::from_utf8_lossy(&output.get_output().stderr);
+    assert!(message.contains("invalid Stellar secret seed"));
+    assert!(!message.contains(secret));
+}
