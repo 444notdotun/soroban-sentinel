@@ -86,20 +86,20 @@ fn signing_target(
     envelope: &mut TransactionEnvelope,
     inner: bool,
 ) -> Result<(Tagged, &mut Signatures), &'static str> {
-    match envelope {
-        TransactionEnvelope::TxFeeBump(fee) if inner => {
+    match (envelope, inner) {
+        (TransactionEnvelope::TxFeeBump(fee), true) => {
             if !fee.signatures.is_empty() {
                 return Err("inner signing would invalidate existing outer signatures");
             }
             let FeeBumpTransactionInnerTx::Tx(tx) = &mut fee.tx.inner_tx;
             Ok((Tagged::Tx(tx.tx.clone()), &mut tx.signatures))
         }
-        _ if inner => Err("--inner requires a fee bump envelope"),
-        TransactionEnvelope::TxFeeBump(fee) => {
+        (_, true) => Err("--inner requires a fee bump envelope"),
+        (TransactionEnvelope::TxFeeBump(fee), false) => {
             Ok((Tagged::TxFeeBump(fee.tx.clone()), &mut fee.signatures))
         }
-        TransactionEnvelope::Tx(tx) => Ok((Tagged::Tx(tx.tx.clone()), &mut tx.signatures)),
-        TransactionEnvelope::TxV0(v0) => {
+        (TransactionEnvelope::Tx(tx), false) => Ok((Tagged::Tx(tx.tx.clone()), &mut tx.signatures)),
+        (TransactionEnvelope::TxV0(v0), false) => {
             let tx = &v0.tx;
             Ok((
                 Tagged::Tx(Transaction {
