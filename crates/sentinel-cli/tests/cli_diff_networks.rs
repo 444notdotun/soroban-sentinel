@@ -1,13 +1,14 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 use stellar_xdr::curr::{
-    ContractDataDurability, ContractDataEntry, ContractExecutable, ExtensionPoint, Hash,
-    LedgerEntryData, Limits, ScAddress, ScContractInstance, ScVal, WriteXdr,
+    ContractCodeEntry, ContractCodeEntryExt, ContractDataDurability, ContractDataEntry,
+    ContractExecutable, ExtensionPoint, Hash, LedgerEntryData, Limits, ScAddress,
+    ScContractInstance, ScVal, WriteXdr,
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-use sentinel_core::adapters::derive_contract_instance_key;
+use sentinel_core::adapters::{derive_contract_code_key, derive_contract_instance_key};
 
 fn make_instance_xdr(contract_id: [u8; 32], executable: ContractExecutable) -> String {
     let data = LedgerEntryData::ContractData(ContractDataEntry {
@@ -43,15 +44,22 @@ async fn fleet_network(
     live_until: u32,
 ) -> MockServer {
     let server = MockServer::start().await;
-    let instances: Vec<_> = deployments
-        .into_iter()
-        .map(|(id, executable)| {
-            (
-                derive_contract_instance_key(&id).unwrap(),
-                make_instance_xdr(id, executable),
-            )
-        })
-        .collect();
+    let mut entries_by_key = std::collections::BTreeMap::new();
+    for (id, executable) in deployments {
+        if let ContractExecutable::Wasm(hash) = &executable {
+            let key = derive_contract_code_key(&hash.0).unwrap();
+            let code = LedgerEntryData::ContractCode(ContractCodeEntry {
+                ext: ContractCodeEntryExt::V0,
+                hash: hash.clone(),
+                code: b"\0asm\x01\0\0\0".to_vec().try_into().unwrap(),
+            });
+            entries_by_key.insert(key, code.to_xdr_base64(Limits::none()).unwrap());
+        }
+        entries_by_key.insert(
+            derive_contract_instance_key(&id).unwrap(),
+            make_instance_xdr(id, executable),
+        );
+    }
     Mock::given(method("POST"))
         .and(path("/"))
         .respond_with(move |request: &Request| {
@@ -64,7 +72,7 @@ async fn fleet_network(
                 })),
                 "getLedgerEntries" => {
                     let keys = body["params"]["keys"].as_array().unwrap();
-                    let entries: Vec<_> = instances
+                    let entries: Vec<_> = entries_by_key
                         .iter()
                         .filter(|(key, _)| keys.iter().any(|k| k.as_str() == Some(key.as_str())))
                         .map(|(key, xdr)| {
@@ -223,6 +231,11 @@ async fn fleet_compares_hashes_drift_and_missing_deployments_in_manifest_order()
     assert_eq!(reports.len(), 2);
     assert_eq!(reports[0]["contract_id"], first_id);
     assert_eq!(reports[0]["wasm_mismatch"], true);
+    let entries = reports[0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries
+        .iter()
+        .all(|e| e["remaining_ledgers_delta"] == -150000));
     assert_ne!(reports[0]["wasm_hash_a"], reports[0]["wasm_hash_b"]);
     assert_eq!(reports[0]["entries"][0]["remaining_ledgers_delta"], -150000);
     assert_ne!(

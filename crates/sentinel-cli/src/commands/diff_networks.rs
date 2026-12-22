@@ -248,7 +248,16 @@ fn observed_entries<'a>(
         .iter()
         .zip(entries)
         .filter(|(_, entry)| entry.live_until_ledger != 0 && entry.status != RiskLevel::Archived)
-        .map(|(key, entry)| (key.clone(), entry))
+        // Each deployment has one code entry. Its ledger key contains the
+        // WASM hash, so comparing by XDR would lose TTL deltas on upgrades.
+        .map(|(key, entry)| {
+            let identity = if entry.entry_type == EntryType::ContractCode {
+                "contract-code".to_owned()
+            } else {
+                key.clone()
+            };
+            (identity, entry)
+        })
         .collect())
 }
 
@@ -256,6 +265,9 @@ fn display_key(key_xdr: &str, entry: Option<&StorageEntryReport>) -> String {
     let label = entry
         .map(|entry| entry.key_identifier.as_str())
         .unwrap_or("unknown");
+    if key_xdr == "contract-code" {
+        return label.to_owned();
+    }
     let fingerprint_len = key_xdr.len().min(12);
     format!("{label} [{}]", &key_xdr[..fingerprint_len])
 }
